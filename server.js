@@ -38,7 +38,7 @@ function tel(v) { return String(v == null ? '' : v).replace(/[^0-9]/g, ''); }
 function filtrar(lista, q) {
   let out = lista.slice();
   if (q.telefone) out = out.filter(x => tel(x.telefone) === tel(q.telefone));
-  if (q.status) out = out.filter(x => String(x.status || '') === q.status);
+  if (q.status) out = out.filter(x => String(x.status || x.estado || x.fase || '') === q.status);
   if (q.online !== undefined) {
     const quer = String(q.online) === 'true';
     out = out.filter(x => (x.online === true || x.online === 'true' || x.online === 1) === quer);
@@ -83,15 +83,7 @@ function apagar(tipo, id) {
 }
 function rotas(tipo) {
   app.get('/' + tipo, (req, res) => res.json(filtrar(lista(tipo), req.query)));
-  app.post('/' + tipo, (req, res) => {
-    const corpo = req.body || {};
-    // Cadastro NOVO: numero ja registado nao pode cadastrar outra vez
-    if (corpo.novoCadastro) {
-      const t = tel(corpo.telefone);
-      if (t && (dados[tipo] || []).some(x => tel(x.telefone) === t)) return res.status(409).json({ erro: 'Telefone já cadastrado' });
-    }
-    res.json(criar(tipo, corpo));
-  });
+  app.post('/' + tipo, (req, res) => res.json(criar(tipo, req.body || {})));
   app.put('/' + tipo + '/:id', (req, res) => {
     const at = atualizar(tipo, req.params.id, req.body || {});
     if (!at) return res.status(404).json({ erro: 'Nao encontrado' });
