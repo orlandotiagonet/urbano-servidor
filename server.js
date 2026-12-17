@@ -62,6 +62,9 @@ function filtrar(lista, q) {
   return out;
 }
 function lista(tipo) { return dados[tipo]; }
+// FIX8: respostas leves - sem fotos base64 (3,5 MB -> poucos KB)
+function leve(item){ if(!item||typeof item!=='object') return item; const o={}; for(const k of Object.keys(item)){ const v=item[k]; if(typeof v==='string' && v.length>5000) continue; o[k]=v; } return o; }
+function leveLista(lista){ return (lista||[]).map(leve); }
 
 // Calcula o preco pela distancia. categoria = nome do veiculo (Económico, Conforto, XL, Premium)
 function calcularPreco(km, categoria) {
@@ -93,9 +96,14 @@ function criar(tipo, corpo) {
     const ex = dados[tipo].find(x => tel(x.telefone) === t);
     if (ex) {
       const idAntigo = ex.id;
-      // FIX: se a conta ja estava APROVADA, um novo registo nao pode volta-la a Pendente
-      if (tipo === 'motoristas' && ex.status === 'Aprovado' && item.status === 'Pendente') item.status = 'Aprovado';
+      // NUNCA apagar uma aprovacao: se ja estava Aprovado/Ativo e o novo registo
+      // vem como Pendente (ou sem status), mantem o status antigo.
+      const statusAntigo = String(ex.status || '');
+      const statusNovo = String(item.status || '');
+      const aprovado = ['aprovado', 'aprovada', 'ativo', 'active', 'approved'].includes(statusAntigo.toLowerCase());
+      const voltaPendente = statusNovo === '' || ['pendente', 'pending', 'aguardando', 'aguardar', 'nova'].includes(statusNovo.toLowerCase());
       Object.assign(ex, item, { id: idAntigo });
+      if (tipo === 'motoristas' && aprovado && voltaPendente) ex.status = statusAntigo;
       if (tipo === 'motoristas' && !item.status) ex.status = ex.status || 'Pendente';
       guardar();
       return ex;
@@ -106,9 +114,15 @@ function criar(tipo, corpo) {
   return item;
 }
 function atualizar(tipo, id, corpo) {
-  const item = dados[tipo].find(x => String(x.id) === String(id));
+  const item = dados[tipo].find(x => String(x.id) === String(id) || tel(x.telefone) === tel(id));
   if (!item) return null;
+  const statusAntigo = String(item.status || '');
+  const statusNovo = String(corpo.status || '');
+  const aprovado = ['aprovado', 'aprovada', 'ativo', 'active', 'approved'].includes(statusAntigo.toLowerCase());
+  const voltaPendente = statusNovo !== '' && ['pendente', 'pending', 'aguardando', 'aguardar', 'nova'].includes(statusNovo.toLowerCase());
   Object.assign(item, corpo, { id: item.id });
+  // PUT nunca pode voltar um motorista aprovado para Pendente
+  if (tipo === 'motoristas' && aprovado && voltaPendente) item.status = statusAntigo;
   guardar();
   return item;
 }
@@ -119,47 +133,18 @@ function apagar(tipo, id) {
   return dados[tipo].length !== antes;
 }
 function rotas(tipo) {
-  app.get('/' + tipo, (req, res) => res.json(filtrar(lista(tipo), req.query)));
-  app.post('/' + tipo, (req, res) => res.json(criar(tipo, req.body || {})));
+  app.get('/' + tipo, (req, res) => { const out = filtrar(lista(tipo), req.query); res.json(req.query.leve === '1' ? leveLista(out) : out); });
+  app.post('/' + tipo, (req, res) => res.json(leve(criar(tipo, req.body || {}))));
   app.put('/' + tipo + '/:id', (req, res) => {
     const at = atualizar(tipo, req.params.id, req.body || {});
     if (!at) return res.status(404).json({ erro: 'Nao encontrado' });
-    res.json(at);
+    res.json(leve(at));
   });
   app.delete('/' + tipo + '/:id', (req, res) => {
     if (!apagar(tipo, req.params.id)) return res.status(404).json({ erro: 'Nao encontrado' });
     res.json({ ok: true });
   });
 }
-// FIX URBANO: rotas que a app Motorista usa e nao existiam (davam 404 e a app ficava na espera para sempre)
-// GET /motoristas/924164109 -> procura por telefone OU por id, devolve { motorista, ...dados }
-app.get('/motoristas/:id', (req, res) => {
-  const ident = String(req.params.id || '');
-  const m = dados.motoristas.find(x => tel(x.telefone) === tel(ident) || String(x.id) === ident);
-  if (!m) return res.json({});
-  res.json({ motorista: m, ...m });
-});
-// POST /motoristas/online { telefone, online } -> a app chama ao ficar Online/Offline
-app.post('/motoristas/online', (req, res) => {
-  const b = req.body || {};
-  const m = dados.motoristas.find(x => tel(x.telefone) === tel(b.telefone));
-  if (!m) return res.json({ ok: false });
-  m.online = b.online !== false;
-  guardar();
-  res.json({ ok: true, online: m.online });
-});
-// POST /motoristas/atualizar { telefone, ...campos } -> a app chama ao editar o perfil
-app.post('/motoristas/atualizar', (req, res) => {
-  const b = req.body || {};
-  const m = dados.motoristas.find(x => tel(x.telefone) === tel(b.telefone));
-  if (!m) return res.status(404).json({ erro: 'Motorista nao encontrado' });
-  const copia = { ...b };
-  delete copia.telefone;
-  if (m.status === 'Aprovado' && copia.status === 'Pendente') delete copia.status;
-  Object.assign(m, copia, { telefone: m.telefone });
-  guardar();
-  res.json(m);
-});
 // Tarifas: o Admin grava aqui, a App do Passageiro le daqui
 app.get('/config', (req, res) => res.json(dados.config || TARIFAS_PADRAO));
 app.post('/config', (req, res) => {
@@ -170,6 +155,31 @@ app.post('/config', (req, res) => {
 app.get('/tarifas', (req, res) => res.json(dados.config || TARIFAS_PADRAO));
 // Preco automatico pela distancia: /calcular-preco?km=7.5&categoria=Económico
 app.get('/calcular-preco', (req, res) => res.json(calcularPreco(req.query.km, req.query.categoria)));
+
+// GET /motoristas/924164109 -> devolve o motorista desse telefone (a App do Motorista usa isto para ver se foi aprovado)
+app.get('/motoristas/:telefone', (req, res) => {
+  const m = dados.motoristas.find(x => tel(x.telefone) === tel(req.params.telefone) || String(x.id) === String(req.params.telefone));
+  if (!m) return res.status(404).json({ erro: 'Motorista nao encontrado' });
+  res.json({ motorista: req.query.leve === '1' ? leve(m) : m });
+});
+app.get('/passageiros/:telefone', (req, res) => {
+  const p = dados.passageiros.find(x => tel(x.telefone) === tel(req.params.telefone) || String(x.id) === String(req.params.telefone));
+  if (!p) return res.status(404).json({ erro: 'Passageiro nao encontrado' });
+  res.json({ passageiro: p });
+});
+// POST /motoristas/online -> a App do Motorista marca online/offline pelo telefone
+app.post('/motoristas/online', (req, res) => {
+  const corpo = req.body || {};
+  const m = dados.motoristas.find(x => tel(x.telefone) === tel(corpo.telefone));
+  if (!m) return res.status(404).json({ erro: 'Motorista nao encontrado' });
+  m.online = corpo.online === true || corpo.online === 'true';
+  m.estado = m.online ? 'online' : 'offline';
+  if (corpo.lat != null) m.lat = Number(corpo.lat);
+  if (corpo.lng != null) m.lng = Number(corpo.lng);
+  m.gpsEm = new Date().toISOString();
+  guardar();
+  res.json({ ok: true, online: m.online, estado: m.estado, lat: m.lat, lng: m.lng });
+});
 
 rotas('passageiros');
 rotas('motoristas');
